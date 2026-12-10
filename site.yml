@@ -1,0 +1,104 @@
+---
+- name: Configuration standard serveur d'application Scénova
+  hosts: app_servers
+  become: true
+
+  tasks:
+    - name: Installer les paquets de base
+      ansible.builtin.apt:
+        name:
+          - nginx
+          - ufw
+          - chrony
+          - logrotate
+        state: present
+        update_cache: true
+
+    - name: Créer l'utilisateur d'administration scenova_admin
+      ansible.builtin.user:
+        name: scenova_admin
+        groups: sudo
+        append: true
+        shell: /bin/bash
+        create_home: true
+
+    - name: Déployer la clé SSH publique pour scenova_admin
+      ansible.posix.authorized_key:
+        user: scenova_admin
+        state: present
+        key: "{{ lookup('file', '~/.ssh/id_ed25519.pub') }}"
+
+    - name: Configurer le fuseau horaire Europe/Paris
+      community.general.timezone:
+        name: Europe/Paris
+
+    - name: Démarrer et activer chrony
+      ansible.builtin.service:
+        name: chrony
+        state: started
+        enabled: true
+
+    - name: Autoriser SSH dans UFW (avant activation)
+      community.general.ufw:
+        rule: allow
+        port: "22"
+        proto: tcp
+
+    - name: Autoriser HTTPS dans UFW
+      community.general.ufw:
+        rule: allow
+        port: "443"
+        proto: tcp
+
+    - name: Activer UFW avec politique par défaut bloquante
+      community.general.ufw:
+        state: enabled
+        policy: deny
+
+    - name: Configurer Nginx en reverse proxy
+      ansible.builtin.copy:
+        dest: /etc/nginx/sites-available/scenova-app
+        mode: "0644"
+        content: |
+          server {
+              listen 80;
+              server_name _;
+              location / {
+                  proxy_pass http://127.0.0.1:8080;
+                  proxy_set_header Host $host;
+                  proxy_set_header X-Real-IP $remote_addr;
+              }
+          }
+      notify: Recharger Nginx
+
+    - name: Activer le site Nginx Scénova
+      ansible.builtin.file:
+        src: /etc/nginx/sites-available/scenova-app
+        dest: /etc/nginx/sites-enabled/scenova-app
+        state: link
+      notify: Recharger Nginx
+
+    - name: Interdire la connexion root en SSH
+      ansible.builtin.lineinfile:
+        path: /etc/ssh/sshd_config
+        regexp: '^#?PermitRootLogin'
+        line: 'PermitRootLogin no'
+      notify: Redémarrer SSH
+
+    - name: Interdire l'authentification SSH par mot de passe
+      ansible.builtin.lineinfile:
+        path: /etc/ssh/sshd_config
+        regexp: '^#?PasswordAuthentication'
+        line: 'PasswordAuthentication no'
+      notify: Redémarrer SSH
+
+  handlers:
+    - name: Redémarrer SSH
+      ansible.builtin.service:
+        name: ssh
+        state: restarted
+
+    - name: Recharger Nginx
+      ansible.builtin.service:
+        name: nginx
+        state: reloaded
